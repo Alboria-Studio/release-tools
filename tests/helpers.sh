@@ -102,9 +102,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Starts the local download host and sets DOWNLOADS_URL to it.
+# Starts the local download host and sets DOWNLOADS_URL to it. A cold Python can take several
+# seconds to start on a hosted macOS runner, so it waits up to 60 seconds and shows Python's own
+# errors when the host never comes up.
 start_host() {
-  local port_file="${WORK}/port" tries
+  local port_file="${WORK}/port" host_log="${WORK}/host.log" tries
   python3 -c '
 import functools, http.server, sys
 handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
@@ -114,14 +116,15 @@ with open(sys.argv[2] + ".tmp", "w") as port:
     port.write(str(server.server_address[1]))
 __import__("os").rename(sys.argv[2] + ".tmp", sys.argv[2])
 server.serve_forever()
-' "${HOST_DIR}" "${port_file}" 2>/dev/null &
+' "${HOST_DIR}" "${port_file}" 2>"${host_log}" &
   SERVER_PID=$!
-  for ((tries = 0; tries < 100; tries++)); do
+  for ((tries = 0; tries < 600; tries++)); do
     [[ -f "${port_file}" ]] && break
     sleep 0.1
   done
   if [[ ! -f "${port_file}" ]]; then
     echo "The local download host did not start." >&2
+    cat "${host_log}" >&2
     exit 1
   fi
   export DOWNLOADS_URL="http://127.0.0.1:$(cat "${port_file}")"
