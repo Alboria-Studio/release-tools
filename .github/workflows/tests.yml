@@ -1,0 +1,49 @@
+# Runs this repository's tests (tests/run.sh) and lints its scripts and workflows, for every pull
+# request and every push to main. The tests run on Linux (the runners the reusable workflows use)
+# and on macOS, whose own bash 3.2 the scripts also support.
+
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      - name: Run the tests
+        run: tests/run.sh
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+
+      # shellcheck comes with GitHub's Ubuntu image; it reads .shellcheckrc.
+      - name: Check the scripts
+        run: shellcheck scripts/*.sh tests/*.sh
+
+      # actionlint also runs shellcheck on each workflow's run: blocks.
+      - name: Check the workflows
+        uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color

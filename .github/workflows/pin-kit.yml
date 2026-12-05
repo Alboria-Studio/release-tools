@@ -1,0 +1,183 @@
+# Pins an already published kit into the calling launcher repository's kit.toml, without building
+# anything, and pushes it to a branch (by default the kit's release branch, release-<x.y.z>).
+#
+# It downloads the kit version's file (<downloads_url>/<kits_prefix>/versions/<kit version>.toml),
+# checks every archive it lists against its SHA-256 and that the required platforms are among them,
+# writes its lines into kit.toml (keeping kit.toml's comment header), commits and pushes. Any kit
+# version can be pinned: a release's own kit (0.7.5, 0.7.5-2), or a test build's kit
+# (0.7.5-test.2) to promote it, while the launcher keeps its version 0.7.5. A tested launcher can
+# be named instead of its kit (launcher_build 0.7.5-test.3): its kit is the one in the kit.toml
+# publish-launcher.yml published beside it, even of an earlier release (a reused kit).
+#
+# The push is made with PUSH_TOKEN rather than the run's own GITHUB_TOKEN on purpose: GitHub does
+# not start workflows for pushes made with the run's token, and the release's pull request must
+# run its checks with the new kit.
+#
+# Secret (passed by the caller):
+#   PUSH_TOKEN  a fine-grained token with Contents: read and write on the launcher repository
+
+name: Pin kit
+
+on:
+  workflow_call:
+    inputs:
+      kit_version:
+        description: The published kit version to pin (x.y.z, x.y.z-N or x.y.z-test.N); or give launcher_build
+        required: false
+        type: string
+        default: ""
+      launcher_build:
+        description: A published launcher (such as 0.7.5-test.3) whose kit to pin, read from <files_prefix><launcher_build>/kit.toml; or give kit_version
+        required: false
+        type: string
+        default: ""
+      files_prefix:
+        description: A launcher version's files are under <files_prefix><version>/ (with launcher_build)
+        required: false
+        type: string
+        default: launcher-v
+      branch:
+        description: The launcher branch to pin it on; empty for release-<the kit's release>
+        required: false
+        type: string
+        default: ""
+      kit_toml:
+        description: The kit.toml to write, relative to the launcher repository's root
+        required: false
+        type: string
+        default: kit.toml
+      archive_prefix:
+        description: The archives' name before -<platform>.tar.gz (such as azura-kit)
+        required: true
+        type: string
+      platforms:
+        description: The platforms the kit must have, as a JSON array (every archive the kit lists is checked)
+        required: false
+        type: string
+        default: '["mac-arm64", "linux-amd64", "win-amd64"]'
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      kits_prefix:
+        description: The kits' folder on the download host
+        required: false
+        type: string
+        default: kits
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      kit_version:
+        description: The pinned kit version (the one given, or the one launcher_build carries)
+        value: ${{ jobs.pin.outputs.kit_version }}
+      revision:
+        description: The pinned kit's revision
+        value: ${{ jobs.pin.outputs.revision }}
+      branch:
+        description: The branch the kit was pinned on
+        value: ${{ jobs.pin.outputs.branch }}
+      changed:
+        description: true when kit.toml changed and was pushed, false when it already pinned the kit
+        value: ${{ jobs.pin.outputs.changed }}
+    secrets:
+      PUSH_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pin:
+    name: Pin the kit
+    runs-on: ubuntu-latest
+    outputs:
+      kit_version: ${{ steps.commit.outputs.kit_version }}
+      revision: ${{ steps.commit.outputs.revision }}
+      branch: ${{ steps.version.outputs.branch }}
+      changed: ${{ steps.commit.outputs.changed }}
+    env:
+      KIT_VERSION: ${{ inputs.kit_version }}
+      LAUNCHER_BUILD: ${{ inputs.launcher_build }}
+      FILES_PREFIX: ${{ inputs.files_prefix }}
+      KIT_TOML: ${{ inputs.kit_toml }}
+      DOWNLOADS_URL: ${{ inputs.downloads_url }}
+      KITS_PREFIX: ${{ inputs.kits_prefix }}
+      ARCHIVE_PREFIX: ${{ inputs.archive_prefix }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      # The kit version, or the launcher build, names its release: 0.7.5 for 0.7.5, 0.7.5-2 and
+      # 0.7.5-test.3.
+      - name: Check the kit version
+        id: version
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          if [[ -n "${KIT_VERSION}" && -n "${LAUNCHER_BUILD}" || -z "${KIT_VERSION}${LAUNCHER_BUILD}" ]]; then
+            echo "Give either kit_version or launcher_build." >&2
+            exit 1
+          fi
+          if [[ -n "${LAUNCHER_BUILD}" ]]; then
+            channel_of_version "${LAUNCHER_BUILD}" >/dev/null
+            release="$(base_version "${LAUNCHER_BUILD}")"
+          else
+            release="$(.release-tools/scripts/kit-version.sh release "${KIT_VERSION}")"
+          fi
+          echo "branch=${BRANCH:-release-${release}}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check out the launcher branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.version.outputs.branch }}
+          token: ${{ secrets.PUSH_TOKEN }}
+          path: launcher
+
+      - name: Write the kit into kit.toml
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LAUNCHER_BUILD}" ]]; then
+            kit=(--launcher-build "${LAUNCHER_BUILD}")
+          else
+            kit=("${KIT_VERSION}")
+          fi
+          # shellcheck disable=SC2046 # one platform name per word
+          .release-tools/scripts/pin-kit.sh "${kit[@]}" "launcher/${KIT_TOML}" $(jq -r '.[]' <<< "${PLATFORMS}")
+          git -C launcher diff -- "${KIT_TOML}"
+
+      - name: Commit and push
+        id: commit
+        working-directory: launcher
+        env:
+          BRANCH: ${{ steps.version.outputs.branch }}
+        run: |
+          set -euo pipefail
+          revision="$(sed -n 's/^revision = "\(.*\)"$/\1/p' "${KIT_TOML}")"
+          kit_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "${KIT_TOML}")"
+          from="${LAUNCHER_BUILD:+ of launcher ${LAUNCHER_BUILD}}"
+          echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
+          echo "kit_version=${kit_version}" >> "${GITHUB_OUTPUT}"
+          if git diff --quiet -- "${KIT_TOML}"; then
+            echo "changed=false" >> "${GITHUB_OUTPUT}"
+            echo "${KIT_TOML} already pins kit ${kit_version}${from}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Pin the player kit ${kit_version} (${revision})${from}" -- "${KIT_TOML}"
+          git push -q origin "HEAD:${BRANCH}"
+          echo "changed=true" >> "${GITHUB_OUTPUT}"
+          echo "Pinned kit ${kit_version} (${revision})${from} on ${BRANCH}." | tee -a "${GITHUB_STEP_SUMMARY}"

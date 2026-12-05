@@ -1,0 +1,81 @@
+# Finds a release's latest published kit of a kind, without building or changing anything: the
+# last kit version, in the order Publish kit picks them, whose version file is on the download host
+# (release: x.y.z, x.y.z-2, x.y.z-3...; test: x.y.z-test.1, x.y.z-test.2...).
+#
+# A launcher's Pin kit calls it to choose between pinning the release's latest kit again and
+# building a new one.
+
+name: Find kit
+
+on:
+  workflow_call:
+    inputs:
+      launcher_version:
+        description: The release (such as 0.7.5)
+        required: true
+        type: string
+      kind:
+        description: release or test
+        required: false
+        type: string
+        default: release
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      kits_prefix:
+        description: The kits' folder on the download host
+        required: false
+        type: string
+        default: kits
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      kit_version:
+        description: The latest published kit version of that kind, empty when the release has none
+        value: ${{ jobs.find.outputs.kit_version }}
+      published:
+        description: true when the release has a published kit of that kind
+        value: ${{ jobs.find.outputs.published }}
+
+permissions:
+  contents: read
+
+jobs:
+  find:
+    name: Find the kit
+    runs-on: ubuntu-latest
+    outputs:
+      kit_version: ${{ steps.find.outputs.kit_version }}
+      published: ${{ steps.find.outputs.published }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Find the latest published kit
+        id: find
+        env:
+          LAUNCHER_VERSION: ${{ inputs.launcher_version }}
+          KIND: ${{ inputs.kind }}
+          DOWNLOADS_URL: ${{ inputs.downloads_url }}
+          KITS_PREFIX: ${{ inputs.kits_prefix }}
+        run: |
+          set -euo pipefail
+          latest="$(.release-tools/scripts/kit-version.sh latest "${LAUNCHER_VERSION}" "${KIND}")"
+          echo "kit_version=${latest}" >> "${GITHUB_OUTPUT}"
+          if [[ -n "${latest}" ]]; then
+            echo "published=true" >> "${GITHUB_OUTPUT}"
+            echo "The latest ${KIND} kit of ${LAUNCHER_VERSION} is ${latest}." | tee -a "${GITHUB_STEP_SUMMARY}"
+          else
+            echo "published=false" >> "${GITHUB_OUTPUT}"
+            echo "${LAUNCHER_VERSION} has no published ${KIND} kit." | tee -a "${GITHUB_STEP_SUMMARY}"
+          fi

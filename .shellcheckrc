@@ -1,0 +1,8 @@
+# shellcheck settings for scripts/ and tests/ (shellcheck reads this file from the repository root).
+#
+# Sourced files are followed from the folder of the file that sources them.
+source-path=SCRIPTDIR
+external-sources=true
+# The scripts assign their readonly paths in one line (readonly ROOT="$(...)"), as the launcher
+# repositories' release scripts do; each later use of the path fails loudly if it is wrong.
+disable=SC2155

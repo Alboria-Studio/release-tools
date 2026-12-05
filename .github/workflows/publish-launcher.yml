@@ -1,0 +1,215 @@
+# Publishes a launcher that the calling repository built to its product's channel on Alboria's
+# download host (scripts/publish-launcher.sh): the platforms' files under
+# <files_prefix><version>/, and the manifest the launchers' updater reads last:
+#
+#   release (x.y.z)         <manifest_prefix>/latest.json, the installers again under
+#                           <installers_prefix>/ with fixed names, and, when legacy_releases_repo
+#                           is given, the manifest also on that repository's GitHub release
+#   testing (x.y.z-test.N)  <manifest_prefix>/testing/latest.json only
+#
+# With kit_toml (a path in the caller's checkout, for release builds) or kit_toml_artifact (an
+# artifact of the caller's run holding only kit.toml, for builds whose kit.toml is not committed),
+# the kit.toml the launcher was built with is published beside its files
+# (<files_prefix><version>/kit.toml, never replaced): the record of the kit each published launcher
+# carries, which pin-kit.yml's launcher_build reads to promote a tested build.
+#
+# The channel follows from the version. The notes are the CHANGELOG section of the version without
+# -test.N. The caller's build jobs upload each platform's files as an artifact (the pattern
+# artifact_pattern) holding <version>/: the platform's downloads, update archives with their .sig,
+# and its manifest entry latest-<platform>.json ({ "<os>-<arch>": { signature, url } }). The
+# platforms that built are published; publishing the same version again adds the platforms of that
+# run and keeps the ones already published.
+#
+# Secrets (passed by the caller):
+#   R2_ACCESS_KEY_ID      an R2 API token with Object Read & Write on the bucket only, its two
+#   R2_SECRET_ACCESS_KEY  halves
+#   RELEASES_TOKEN        only with legacy_releases_repo: a fine-grained token that can write that
+#                         repository's contents (releases)
+
+name: Publish launcher
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The launcher version (x.y.z for the release channel, x.y.z-test.N for the testing one)
+        required: true
+        type: string
+      manifest_prefix:
+        description: The product's manifest folder on the download host (Azura launcher-updates)
+        required: true
+        type: string
+      files_prefix:
+        description: A version's files go under <files_prefix><version>/
+        required: false
+        type: string
+        default: launcher-v
+      installers_prefix:
+        description: The release channel's fixed-name installers folder (the website's links); empty for none
+        required: false
+        type: string
+        default: latest
+      changelog:
+        description: The CHANGELOG with the notes, relative to the launcher repository's root
+        required: false
+        type: string
+        default: CHANGELOG.md
+      kit_toml:
+        description: The kit.toml the launcher was built with, relative to the launcher repository's root, uploaded as <files_prefix><version>/kit.toml (never replaced); empty for none
+        required: false
+        type: string
+        default: ""
+      kit_toml_artifact:
+        description: Or the name of an artifact of the caller's run holding exactly one file, kit.toml, used as that record (not matching artifact_pattern); give kit_toml or this, not both
+        required: false
+        type: string
+        default: ""
+      artifact_pattern:
+        description: The caller's artifacts holding each platform's <version>/ folder
+        required: false
+        type: string
+        default: launcher-*
+      legacy_releases_repo:
+        description: Release channel only, Azura only; a GitHub repository whose release legacy_release_tag also gets the manifest; empty for none
+        required: false
+        type: string
+        default: ""
+      legacy_release_tag:
+        description: The release of legacy_releases_repo that holds the manifest
+        required: false
+        type: string
+        default: ""
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      r2_bucket:
+        description: The R2 bucket behind the download host (such as azura-updates)
+        required: true
+        type: string
+      r2_endpoint:
+        description: The S3-compatible endpoint of the Cloudflare account that holds the bucket (not a secret)
+        required: true
+        type: string
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      channel:
+        description: release or testing
+        value: ${{ jobs.publish.outputs.channel }}
+      manifest_url:
+        description: The address of the manifest published
+        value: ${{ jobs.publish.outputs.manifest_url }}
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+      RELEASES_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.publish.outputs.channel }}
+      manifest_url: ${{ steps.publish.outputs.manifest_url }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      # For the CHANGELOG: the commit the run is for, which the launchers were built from.
+      - name: Check out the launcher
+        uses: actions/checkout@v7
+        with:
+          path: launcher
+          persist-credentials: false
+
+      # The two ways of giving the kit record exclude each other, and the record's artifact must
+      # not be one the launchers' pattern would also merge into dist/.
+      - name: Check the inputs
+        env:
+          KIT_TOML: ${{ inputs.kit_toml }}
+          KIT_TOML_ARTIFACT: ${{ inputs.kit_toml_artifact }}
+          ARTIFACT_PATTERN: ${{ inputs.artifact_pattern }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          if [[ -n "${KIT_TOML}" && -n "${KIT_TOML_ARTIFACT}" ]]; then
+            echo "Give kit_toml or kit_toml_artifact, not both." >&2
+            exit 1
+          fi
+          if [[ -n "${KIT_TOML_ARTIFACT}" ]] && artifact_matches "${KIT_TOML_ARTIFACT}" "${ARTIFACT_PATTERN}"; then
+            echo "The artifact ${KIT_TOML_ARTIFACT} matches artifact_pattern ${ARTIFACT_PATTERN}: name it apart (such as kit-toml)." >&2
+            exit 1
+          fi
+
+      # The kit record, in a folder of this job's own.
+      - name: Get the kit record
+        if: inputs.kit_toml_artifact != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.kit_toml_artifact }}
+          path: .kit-record
+
+      # The platforms' files land in dist/<version>/, as one machine would leave them.
+      - name: Get the launchers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact_pattern }}
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        id: publish
+        env:
+          VERSION: ${{ inputs.version }}
+          MANIFEST_PREFIX: ${{ inputs.manifest_prefix }}
+          FILES_PREFIX: ${{ inputs.files_prefix }}
+          INSTALLERS_PREFIX: ${{ inputs.installers_prefix }}
+          CHANGELOG: ${{ inputs.changelog }}
+          LEGACY_REPO: ${{ inputs.legacy_releases_repo }}
+          LEGACY_TAG: ${{ inputs.legacy_release_tag }}
+          KIT_TOML: ${{ inputs.kit_toml }}
+          KIT_TOML_ARTIFACT: ${{ inputs.kit_toml_artifact }}
+          DOWNLOADS_URL: ${{ inputs.downloads_url }}
+          R2_BUCKET: ${{ inputs.r2_bucket }}
+          R2_ENDPOINT: ${{ inputs.r2_endpoint }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          channel="$(channel_of_version "${VERSION}")"
+          extra=()
+          if [[ -n "${KIT_TOML}" ]]; then
+            extra+=(--kit-toml "launcher/${KIT_TOML}")
+          elif [[ -n "${KIT_TOML_ARTIFACT}" ]]; then
+            extra+=(--kit-toml "$(single_kit_toml .kit-record)")
+          fi
+          if [[ -n "${LEGACY_REPO}" ]]; then
+            if [[ -z "${GH_TOKEN}" ]]; then
+              echo "The legacy copy of the manifest needs RELEASES_TOKEN." >&2
+              exit 1
+            fi
+            extra+=(--legacy-repo "${LEGACY_REPO}" --legacy-tag "${LEGACY_TAG}")
+          fi
+          .release-tools/scripts/publish-launcher.sh publish "${VERSION}" "dist/${VERSION}" \
+            --manifest-prefix "${MANIFEST_PREFIX}" --changelog "launcher/${CHANGELOG}" \
+            --files-prefix "${FILES_PREFIX}" --installers-prefix "${INSTALLERS_PREFIX}" "${extra[@]}"
+          echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+          echo "manifest_url=${DOWNLOADS_URL}/$(manifest_path "${MANIFEST_PREFIX}" "${channel}")" >> "${GITHUB_OUTPUT}"

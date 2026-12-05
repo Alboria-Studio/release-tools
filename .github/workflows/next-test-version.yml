@@ -1,0 +1,99 @@
+# Picks the version of a product's next test build, x.y.z-test.N, from what its channel already
+# has (scripts/next-test-version.sh): N is one more than the highest test build of x.y.z whose
+# folder (<files_prefix>x.y.z-test.N/) has files in the bucket or which the testing manifest names,
+# so an N is never used twice. It does not depend on kit versions: a test build may reuse the kit of
+# the one before it (publish-kit.yml, reused=true), and its kit then keeps its own version.
+#
+# It fails when x.y.z is already released. A launcher's Publish test build calls it first and builds
+# the launcher with its version; two test builds of one product must not run at once (a
+# concurrency group in the caller), or both would pick the same N.
+#
+# Secrets (passed by the caller): R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY, an R2 API token that
+# can read the bucket (the folders are listed there: the download host cannot list them).
+
+name: Next test version
+
+on:
+  workflow_call:
+    inputs:
+      launcher_version:
+        description: The coming release (such as 0.7.5)
+        required: true
+        type: string
+      manifest_prefix:
+        description: The product's manifest folder on the download host (Azura launcher-updates)
+        required: true
+        type: string
+      files_prefix:
+        description: A version's files go under <files_prefix><version>/
+        required: false
+        type: string
+        default: launcher-v
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      r2_bucket:
+        description: The R2 bucket behind the download host (such as azura-updates)
+        required: true
+        type: string
+      r2_endpoint:
+        description: The S3-compatible endpoint of the Cloudflare account that holds the bucket (not a secret)
+        required: true
+        type: string
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      version:
+        description: The next test build's version, x.y.z-test.N
+        value: ${{ jobs.next.outputs.version }}
+      number:
+        description: Its N
+        value: ${{ jobs.next.outputs.number }}
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  next:
+    name: Next test version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      number: ${{ steps.next.outputs.number }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Pick the next test version
+        id: next
+        env:
+          LAUNCHER_VERSION: ${{ inputs.launcher_version }}
+          MANIFEST_PREFIX: ${{ inputs.manifest_prefix }}
+          FILES_PREFIX: ${{ inputs.files_prefix }}
+          DOWNLOADS_URL: ${{ inputs.downloads_url }}
+          R2_BUCKET: ${{ inputs.r2_bucket }}
+          R2_ENDPOINT: ${{ inputs.r2_endpoint }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          version="$(.release-tools/scripts/next-test-version.sh "${LAUNCHER_VERSION}" \
+            --manifest-prefix "${MANIFEST_PREFIX}" --files-prefix "${FILES_PREFIX}")"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "number=${version##*-test.}" >> "${GITHUB_OUTPUT}"
+          echo "The next test build is ${version}." | tee -a "${GITHUB_STEP_SUMMARY}"

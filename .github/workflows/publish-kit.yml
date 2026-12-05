@@ -1,0 +1,471 @@
+# Builds the player kits of a game runtime (a private runtime repository) on each platform and
+# publishes them to Alboria's download host, where a launcher's kit.toml pins them and its Release
+# workflow bundles them in the launchers:
+#
+#   <downloads_url>/<kits_prefix>/<revision>/<archive_prefix>-<platform>.tar.gz
+#   <downloads_url>/<kits_prefix>/versions/<kit version>.toml
+#
+# A launcher repository calls it (its Pin kit and Publish test build workflows); it is not started
+# on its own. It runs in the caller's repository, on the caller's runners: a public launcher
+# repository's runners cost no Actions minutes.
+#
+# <revision> is the kit's own (kit.json, the short commit of the runtime the kit was built from):
+# the Check job resolves the `ref` input (main by default, or a release branch, a tag or a commit)
+# to one commit, and every platform builds that same commit. <kit version> is kit.json's `version`:
+#   kind release  the release (launcher_version) for its first kit, then the release with the
+#                 attempt for each later one (0.7.5, 0.7.5-2, 0.7.5-3...);
+#   kind test     a test build of the coming release (0.7.5-test.1, 0.7.5-test.2...);
+# the first one with no version file and no tag, unless the caller names one (kit_version). The
+# version's .toml holds the lines of kit.toml (version, revision and each archive's SHA-256), and
+# the runtime's commit gets the tag <tag_prefix><kit version>. Nothing published is ever replaced:
+# for a release kit, a revision that is already there fails before anything is built; for a test
+# kit, the revision's published kit is reused (output reused=true, kit_version is that kit's,
+# whatever its kind), so a test build whose runtime did not move changes only the launcher.
+#
+# The kits are proprietary but not secret: every published launcher already carries one. The
+# runtime's source is: the callers' logs are public, so the build writes its output to a file that
+# is never uploaded, and only its error lines are printed when it fails.
+#
+# Secrets (passed by the caller):
+#   RUNTIME_TOKEN         a fine-grained token with Contents: read and write on the runtime
+#                         repository (to clone it and tag the kit's commit)
+#   R2_ACCESS_KEY_ID      an R2 API token with Object Read & Write on the bucket only, its two
+#   R2_SECRET_ACCESS_KEY  halves
+# The Linux job runs in the runtime's toolchain image (linux_toolchain_image), which must be public:
+# it holds only public tools.
+
+name: Publish kit
+
+on:
+  workflow_call:
+    inputs:
+      runtime_repository:
+        description: The runtime repository the kit is built from (such as Alboria-Studio/Azura)
+        required: true
+        type: string
+      ref:
+        description: The runtime's branch, tag or commit to build (resolved to one commit before anything is built)
+        required: false
+        type: string
+        default: main
+      launcher_version:
+        description: The release the kit is for (such as 0.7.5), also for a test kit
+        required: true
+        type: string
+      kind:
+        description: release (x.y.z, then x.y.z-N) or test (x.y.z-test.N)
+        required: false
+        type: string
+        default: release
+      kit_version:
+        description: The exact kit version to publish (of that kind and release, not taken yet; for a reused test kit, the reused one); empty to take the first free one
+        required: false
+        type: string
+        default: ""
+      archive_prefix:
+        description: The archives' name before -<platform>.tar.gz (such as azura-kit)
+        required: true
+        type: string
+      platforms:
+        description: The platforms to build, as a JSON array
+        required: false
+        type: string
+        default: '["mac-arm64", "linux-amd64", "win-amd64"]'
+      kit_build_command:
+        description: The runtime's kit build, run from the runtime's root in bash with KIT_VERSION set
+        required: false
+        type: string
+        default: scripts/build-kit.sh
+      kit_output_dir:
+        description: Where the build leaves <platform>/kit, relative to the runtime's root
+        required: false
+        type: string
+        default: runtime/out/kit
+      kit_extra_files:
+        description: Files of the runtime's root copied into each kit before it is packed (space separated)
+        required: false
+        type: string
+        default: LICENSE THIRD_PARTY_NOTICES.md
+      linux_toolchain_image:
+        description: The public container image the linux-amd64 kit is built in
+        required: false
+        type: string
+        default: ""
+      sdk_repository:
+        description: The SDK's GitHub repository (its source at tag v<sdk_version> and its prebuilt release)
+        required: false
+        type: string
+        default: rexglue/rexglue-sdk
+      sdk_version:
+        description: The SDK version the runtime builds with (such as 0.10.0)
+        required: true
+        type: string
+      mac_runner:
+        description: The runner of the mac-arm64 kit (callers pass their MAC_RUNNER variable, or macos-latest)
+        required: false
+        type: string
+        default: macos-latest
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      kits_prefix:
+        description: The kits' folder on the download host
+        required: false
+        type: string
+        default: kits
+      tag_prefix:
+        description: The runtime repository's kit tags are <tag_prefix><kit version>
+        required: false
+        type: string
+        default: kit-
+      r2_bucket:
+        description: The R2 bucket behind the download host (such as azura-updates)
+        required: true
+        type: string
+      r2_endpoint:
+        description: The S3-compatible endpoint of the Cloudflare account that holds the bucket (not a secret)
+        required: true
+        type: string
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      kit_version:
+        description: The kit version published
+        value: ${{ jobs.check.outputs.kit_version }}
+      revision:
+        description: The kit's revision (the short commit it was built from)
+        value: ${{ jobs.check.outputs.revision }}
+      commit:
+        description: The runtime commit the kit was built from
+        value: ${{ jobs.check.outputs.commit }}
+      reused:
+        description: true when a test kit was not built because the revision's kit was already published (kit_version is that kit's)
+        value: ${{ jobs.check.outputs.reused }}
+    secrets:
+      RUNTIME_TOKEN:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  DOWNLOADS_URL: ${{ inputs.downloads_url }}
+  KITS_PREFIX: ${{ inputs.kits_prefix }}
+  TAG_PREFIX: ${{ inputs.tag_prefix }}
+  ARCHIVE_PREFIX: ${{ inputs.archive_prefix }}
+  RUNTIME_REPOSITORY: ${{ inputs.runtime_repository }}
+  SDK_REPOSITORY: ${{ inputs.sdk_repository }}
+  SDK_VERSION: ${{ inputs.sdk_version }}
+  R2_BUCKET: ${{ inputs.r2_bucket }}
+  R2_ENDPOINT: ${{ inputs.r2_endpoint }}
+
+jobs:
+  # Before anything is built: the release is well formed, the ref is fixed to one commit, that
+  # commit is not published yet, and the kit version is picked (or the one given is free).
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    outputs:
+      kit_version: ${{ steps.check.outputs.kit_version }}
+      commit: ${{ steps.check.outputs.commit }}
+      revision: ${{ steps.check.outputs.revision }}
+      reused: ${{ steps.check.outputs.reused }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Check the revision and pick the kit version
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+          LAUNCHER_VERSION: ${{ inputs.launcher_version }}
+          KIND: ${{ inputs.kind }}
+          WANTED: ${{ inputs.kit_version }}
+          REF: ${{ inputs.ref }}
+          PLATFORMS: ${{ inputs.platforms }}
+          LINUX_IMAGE: ${{ inputs.linux_toolchain_image }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "The runtime token is not set." >&2
+            exit 1
+          fi
+          if ! platforms="$(jq -er 'if type == "array" and length > 0 then .[] else error("empty") end' <<< "${PLATFORMS}")"; then
+            echo "platforms must be a non-empty JSON array, not '${PLATFORMS}'." >&2
+            exit 1
+          fi
+          if grep -qx linux-amd64 <<< "${platforms}" && [[ -z "${LINUX_IMAGE}" ]]; then
+            echo "The linux-amd64 kit needs linux_toolchain_image." >&2
+            exit 1
+          fi
+          commit="$(gh api "repos/${RUNTIME_REPOSITORY}/commits/${REF}" -q .sha)"
+          revision="${commit:0:7}"
+          if ! is_release_version "${LAUNCHER_VERSION}"; then
+            echo "The launcher version must be such as 0.7.5, not '${LAUNCHER_VERSION}'." >&2
+            exit 1
+          fi
+          # A revision has one kit, whatever its version. A test build reuses it when the runtime
+          # has not moved since that kit (a test build that changes only the launcher, or a run
+          # done again); a release kit is never built over it. A kit published only in part (some
+          # archives, or no version file) stops the run either way.
+          # shellcheck disable=SC2086 # one platform name per word
+          existing="$(.release-tools/scripts/kit-version.sh published "${revision}" ${platforms})"
+          reused=false
+          if [[ -n "${existing}" ]]; then
+            if [[ "${KIND}" != test ]]; then
+              echo "The kit of ${revision} is already published as ${existing}: kits are never replaced. Pin ${existing} instead." >&2
+              exit 1
+            fi
+            if [[ -n "${WANTED}" && "${WANTED}" != "${existing}" ]]; then
+              echo "The kit of ${revision} is already published as ${existing}, not ${WANTED}." >&2
+              exit 1
+            fi
+            {
+              echo "kit_version=${existing}"
+              echo "commit=${commit}"
+              echo "revision=${revision}"
+              echo "reused=true"
+            } >> "${GITHUB_OUTPUT}"
+            echo "${RUNTIME_REPOSITORY}@${revision} (${REF}) already has kit ${existing}: reused, nothing is built." | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          kit_version="$(.release-tools/scripts/kit-version.sh pick "${LAUNCHER_VERSION}" "${KIND}" "${WANTED}")"
+          {
+            echo "kit_version=${kit_version}"
+            echo "commit=${commit}"
+            echo "revision=${revision}"
+            echo "reused=${reused}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Kit ${kit_version} will be built from ${RUNTIME_REPOSITORY}@${revision} (${REF})." | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  # Builds, checks and uploads one platform's kit (the runtime's kit build), with no artifact.
+  kit:
+    name: ${{ matrix.platform }}
+    needs: check
+    if: needs.check.outputs.reused != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    # mac-arm64: GitHub's macOS machine, or the caller's own Mac when GitHub has none to give (the
+    # caller passes its MAC_RUNNER variable as mac_runner).
+    # linux-amd64: in the runtime's toolchain image (Ubuntu 22.04 with clang, as the SDK builds its
+    # own Linux releases: the kit's libraries then need no newer glibc than 2.35), so a Linux kit
+    # installs nothing while it builds. Public resolvers: the container's own DNS has failed to
+    # resolve hosts on GitHub's runners.
+    # win-amd64: with the image's LLVM clang and Visual Studio (Microsoft's headers and libraries),
+    # as players build with the Build Tools; the scripts run in Git Bash. Pinned to Visual Studio
+    # 2022 (MSVC 14.44): the kit's objects are linked on the player's machine with the player's
+    # Microsoft libraries, which must be at least as new as the compiler that built them.
+    runs-on: ${{ matrix.platform == 'mac-arm64' && inputs.mac_runner || matrix.platform == 'win-amd64' && 'windows-2022' || 'ubuntu-latest' }}
+    container:
+      image: ${{ matrix.platform == 'linux-amd64' && inputs.linux_toolchain_image || '' }}
+      options: ${{ matrix.platform == 'linux-amd64' && '--dns 1.1.1.1 --dns 8.8.8.8' || '' }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PLATFORM: ${{ matrix.platform }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: runtime
+
+    steps:
+      - name: Install the toolchain (macOS)
+        if: startsWith(matrix.platform, 'mac-')
+        working-directory: .
+        run: brew install cmake ninja
+
+      # Ninja comes from Chocolatey. The SDK's third-party trees have paths longer than Windows'
+      # default limit, and patches only apply to files checked out with the line endings they were
+      # made from (Git for Windows turns them into CRLF).
+      - name: Install the toolchain (Windows)
+        if: startsWith(matrix.platform, 'win-')
+        working-directory: .
+        run: |
+          choco install ninja -y --no-progress
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          clang++ --version
+
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Check out the runtime
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.runtime_repository }}
+          ref: ${{ needs.check.outputs.commit }}
+          token: ${{ secrets.RUNTIME_TOKEN }}
+          path: runtime
+          persist-credentials: false
+
+      # The SDK source at its release tag, with its submodules (third-party code it builds). It is
+      # cached as cloned, before any patch or build touches it, once per system: a cache made on
+      # macOS carries its ._ metadata files, which git on Linux reads as broken pack indexes.
+      - name: Restore the SDK source
+        id: sdk-source
+        uses: actions/cache/restore@v6
+        with:
+          path: runtime/sdk/rexglue-${{ inputs.sdk_version }}-src
+          key: rexglue-src-${{ inputs.sdk_version }}-${{ runner.os }}-v2
+
+      - name: Get the SDK source
+        if: steps.sdk-source.outputs.cache-hit != 'true'
+        run: |
+          git clone --recursive --shallow-submodules --depth 1 --branch "v${SDK_VERSION}" \
+            "https://github.com/${SDK_REPOSITORY}.git" "sdk/rexglue-${SDK_VERSION}-src"
+
+      - name: Cache the SDK source
+        if: steps.sdk-source.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: runtime/sdk/rexglue-${{ inputs.sdk_version }}-src
+          key: rexglue-src-${{ inputs.sdk_version }}-${{ runner.os }}-v2
+
+      # The patches apply to a clean tree, as the cache and the clone hold it.
+      - name: Clean the SDK source
+        run: |
+          git config --global --add safe.directory '*'
+          src="sdk/rexglue-${SDK_VERSION}-src"
+          git -C "${src}" reset -q --hard
+          git -C "${src}" clean -qfdx
+          git -C "${src}" submodule foreach --quiet --recursive 'git reset -q --hard && git clean -qfdx'
+          rm -f "${src}.patches.sha256"
+
+      # The prebuilt SDK of the release: the build scripts take the Vulkan headers from it.
+      - name: Get the prebuilt SDK
+        run: |
+          zip="rexglue-sdk-${SDK_VERSION}-${PLATFORM}.zip"
+          curl -fsSL "https://github.com/${SDK_REPOSITORY}/releases/download/v${SDK_VERSION}/${zip}" -o "sdk/${zip}"
+          mkdir -p "sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
+          unzip -q -o "sdk/${zip}" -d "sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
+          rm "sdk/${zip}"
+          if [[ "${RUNNER_OS}" != Windows ]]; then
+            chmod +x "sdk/rexglue-${SDK_VERSION}-${PLATFORM}/${PLATFORM}/bin/rexglue"
+          fi
+
+      # The whole output goes to a file outside the logs: compiler warnings and errors quote the
+      # runtime's source. On failure only the lines that say what failed are printed.
+      - name: Build and check the kit
+        env:
+          CC: clang
+          CXX: clang++
+          KIT_VERSION: ${{ needs.check.outputs.kit_version }}
+          KIT_BUILD_COMMAND: ${{ inputs.kit_build_command }}
+        run: |
+          set -uo pipefail
+          # Beside the checkout, so the kit is not built from a modified tree.
+          log="../build-kit.log"
+          started=$(date +%s)
+          if bash -c "${KIT_BUILD_COMMAND}" > "${log}" 2>&1; then
+            echo "Kit built and checked in $(( ($(date +%s) - started) / 60 )) min."
+            exit 0
+          fi
+          echo "The kit build failed after $(( ($(date +%s) - started) / 60 )) min. What failed (the full output stays private):" >&2
+          grep -aE '(^|[: ])(error|fatal error|FAILED|Error)[: ]|^==> |^CMake Error' "${log}" | tail -n 60 >&2 || true
+          exit 1
+
+      # The kit is proprietary and ships inside public launchers: it carries its own license and
+      # the notices of the third-party code in it. tar keeps the files' permissions (the code
+      # generator is an executable).
+      - name: Pack the kit
+        env:
+          KIT_OUTPUT_DIR: ${{ inputs.kit_output_dir }}
+          KIT_EXTRA_FILES: ${{ inputs.kit_extra_files }}
+        run: |
+          set -euo pipefail
+          for file in ${KIT_EXTRA_FILES}; do
+            cp "${file}" "${KIT_OUTPUT_DIR}/${PLATFORM}/kit/"
+          done
+          tar -czf "${ARCHIVE_PREFIX}-${PLATFORM}.tar.gz" -C "${KIT_OUTPUT_DIR}/${PLATFORM}" kit
+
+      # Uploads the kit to <downloads_url>/<kits_prefix>/<revision>/<archive_prefix>-<platform>.tar.gz.
+      # A kit is never replaced, and one built from a modified checkout, from another revision or
+      # for another version is never published.
+      - name: Publish the kit
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          KIT_OUTPUT_DIR: ${{ inputs.kit_output_dir }}
+          REVISION: ${{ needs.check.outputs.revision }}
+          KIT_VERSION: ${{ needs.check.outputs.kit_version }}
+        run: |
+          bash ../.release-tools/scripts/upload-kit.sh "${ARCHIVE_PREFIX}-${PLATFORM}.tar.gz" \
+            "${KIT_OUTPUT_DIR}/${PLATFORM}/kit/kit.json" "${REVISION}" "${KIT_VERSION}"
+
+  # Each kit job uploaded its own kit; this one checks they are all there, from the same revision
+  # and for this version, publishes the version's kit.toml lines and tags the runtime's commit.
+  summary:
+    name: Summary
+    needs: [check, kit]
+    if: needs.check.outputs.reused != 'true'
+    runs-on: ubuntu-latest
+    env:
+      KIT_VERSION: ${{ needs.check.outputs.kit_version }}
+      COMMIT: ${{ needs.check.outputs.commit }}
+      REVISION: ${{ needs.check.outputs.revision }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Check the kits and write their kit.toml lines
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2046 # one platform name per word
+          .release-tools/scripts/kit-version-file.sh kit-version.toml "${KIT_VERSION}" "${REVISION}" \
+            $(jq -r '.[]' <<< "${PLATFORMS}")
+          {
+            echo "Kit ${KIT_VERSION} (${REVISION}), for kit.toml:"
+            echo
+            echo '```toml'
+            cat kit-version.toml
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+          cat kit-version.toml
+
+      - name: Publish the version's kit.toml lines
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          r2 s3 cp kit-version.toml "s3://${R2_BUCKET}/${KITS_PREFIX}/versions/${KIT_VERSION}.toml" \
+            --content-type text/plain --only-show-errors
+          echo "Published ${DOWNLOADS_URL}/${KITS_PREFIX}/versions/${KIT_VERSION}.toml"
+
+      # The tag names the runtime commit the version's kit was built from (a lightweight tag).
+      - name: Tag the runtime commit ${{ inputs.tag_prefix }}${{ needs.check.outputs.kit_version }}
+        env:
+          GH_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${RUNTIME_REPOSITORY}/git/refs" -f "ref=refs/tags/${TAG_PREFIX}${KIT_VERSION}" -f "sha=${COMMIT}" >/dev/null
+          echo "Tagged ${RUNTIME_REPOSITORY}@${COMMIT} ${TAG_PREFIX}${KIT_VERSION}"

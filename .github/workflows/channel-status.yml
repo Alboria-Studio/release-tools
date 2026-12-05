@@ -1,0 +1,92 @@
+# Says whether a launcher version is already published to its channel: "released" when the
+# channel's manifest has that version, "new" otherwise. A new version must have its notes in the
+# caller's CHANGELOG (the section of the version without -test.N), or this fails before anything is
+# built for it.
+#
+# The channel follows from the version: x.y.z is a release (<manifest_prefix>/latest.json),
+# x.y.z-test.N a test build (<manifest_prefix>/testing/latest.json). A launcher's Release and
+# Publish test build workflows call it to decide whether to build and publish.
+
+name: Channel status
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The launcher version (x.y.z or x.y.z-test.N)
+        required: true
+        type: string
+      manifest_prefix:
+        description: The product's manifest folder on the download host (Azura launcher-updates)
+        required: true
+        type: string
+      changelog:
+        description: The CHANGELOG with the notes, relative to the launcher repository's root
+        required: false
+        type: string
+        default: CHANGELOG.md
+      ref:
+        description: The launcher repository's ref whose CHANGELOG is read; empty for the run's own
+        required: false
+        type: string
+        default: ""
+      downloads_url:
+        description: The download host's public address
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      status:
+        description: released or new
+        value: ${{ jobs.status.outputs.status }}
+      channel:
+        description: release or testing
+        value: ${{ jobs.status.outputs.channel }}
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    name: Channel status
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.status.outputs.status }}
+      channel: ${{ steps.status.outputs.channel }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Check out the launcher
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          path: launcher
+          persist-credentials: false
+
+      - name: Read the channel's manifest
+        id: status
+        env:
+          VERSION: ${{ inputs.version }}
+          MANIFEST_PREFIX: ${{ inputs.manifest_prefix }}
+          CHANGELOG: ${{ inputs.changelog }}
+          DOWNLOADS_URL: ${{ inputs.downloads_url }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          channel="$(channel_of_version "${VERSION}")"
+          status="$(.release-tools/scripts/publish-launcher.sh status "${VERSION}" \
+            --manifest-prefix "${MANIFEST_PREFIX}" --changelog "launcher/${CHANGELOG}")"
+          echo "status=${status}" >> "${GITHUB_OUTPUT}"
+          echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+          echo "Launcher ${VERSION} on the ${channel} channel: ${status}" | tee -a "${GITHUB_STEP_SUMMARY}"
