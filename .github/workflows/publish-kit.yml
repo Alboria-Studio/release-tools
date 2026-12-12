@@ -358,7 +358,12 @@ jobs:
           zip="rexglue-sdk-${SDK_VERSION}-${PLATFORM}.zip"
           curl -fsSL "https://github.com/${SDK_REPOSITORY}/releases/download/v${SDK_VERSION}/${zip}" -o "sdk/${zip}"
           mkdir -p "sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
-          unzip -q -o "sdk/${zip}" -d "sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
+          # The Windows runner's Git Bash may have no unzip; GitHub's Windows images carry 7-Zip.
+          if command -v unzip >/dev/null; then
+            unzip -q -o "sdk/${zip}" -d "sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
+          else
+            7z x -y -bso0 -bsp0 "sdk/${zip}" -o"sdk/rexglue-${SDK_VERSION}-${PLATFORM}"
+          fi
           rm "sdk/${zip}"
           if [[ "${RUNNER_OS}" != Windows ]]; then
             chmod +x "sdk/rexglue-${SDK_VERSION}-${PLATFORM}/${PLATFORM}/bin/rexglue"
