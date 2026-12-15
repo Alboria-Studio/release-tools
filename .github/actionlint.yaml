@@ -1,0 +1,6 @@
+# actionlint's configuration (the Tests workflow and `actionlint` by hand).
+self-hosted-runner:
+  # The studio's Mac, registered for one job at a time by Azura-Launcher's scripts/mac-runner.sh
+  # (publish-handover.yml runs only there).
+  labels:
+    - azura-mac

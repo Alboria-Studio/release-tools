@@ -1,0 +1,187 @@
+# Publishes a launcher's hand-over signal (scripts/publish-handover.sh): the file a macOS launcher
+# reads to offer the move to the Alboria app, <manifest_prefix>/handover.json on the download host,
+# signed with the updater's key and with its signature handover.json.sig beside it. The contract is
+# alboria-notes, alboria-app/azura-handover.md, section 2. It is the only way the signal changes.
+#
+# The caller gives the signal's JSON whole. Before signing, the run checks it against the contract
+# and, when it opens the hand-over, downloads its installer from the download host (refusing any
+# address or redirect that leaves it) and checks its size and SHA-256; the SHA-256 it computed goes
+# in the run's summary. With dry_run (the default) the run stops before the upload: the checked
+# signal and its signature are kept as the run's artifact handover-signal, and nothing on the
+# download host changes.
+#
+# It runs only on the studio's Mac, the self-hosted runner with the label azura-mac that
+# Azura-Launcher's scripts/mac-runner.sh registers for one job: whoever starts a run runs
+# `scripts/mac-runner.sh <run URL>` straight away, and the job waits until then. It never asks
+# GitHub for a hosted machine.
+#
+# Secrets (passed by the caller):
+#   TAURI_SIGNING_PRIVATE_KEY           the updater's signing key (its contents)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#   R2_ACCESS_KEY_ID                    an R2 API token with Object Read & Write on the bucket, its
+#   R2_SECRET_ACCESS_KEY                two halves (needed only without dry_run)
+
+name: Publish hand-over signal
+
+on:
+  workflow_call:
+    inputs:
+      signal:
+        description: The signal's JSON, whole (contract section 2); {"format":1} closes the hand-over
+        required: true
+        type: string
+      dry_run:
+        description: Check and sign only, keeping the files as the run's artifact; nothing is uploaded
+        required: false
+        type: boolean
+        default: true
+      manifest_prefix:
+        description: The product's manifest folder on the download host (Azura launcher-updates)
+        required: true
+        type: string
+      downloads_url:
+        description: The download host's public address; the installer must be on it
+        required: false
+        type: string
+        default: https://updates.alboria.org
+      r2_bucket:
+        description: The R2 bucket behind the download host (such as azura-updates)
+        required: true
+        type: string
+      r2_endpoint:
+        description: The S3-compatible endpoint of the Cloudflare account that holds the bucket (not a secret)
+        required: true
+        type: string
+      tauri_cli_version:
+        description: The @tauri-apps/cli whose signer signs the signal (the caller's own version)
+        required: true
+        type: string
+      tools_ref:
+        description: The ref of Alboria-Studio/release-tools whose scripts run (pass the same ref as in `uses:`)
+        required: false
+        type: string
+        default: main
+    outputs:
+      sha256:
+        description: The installer's SHA-256 as the run computed it; empty for a signal without an installer
+        value: ${{ jobs.publish.outputs.sha256 }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: true
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish hand-over signal
+    # Only the studio's Mac takes this job (scripts/mac-runner.sh in Azura-Launcher).
+    runs-on: [self-hosted, azura-mac]
+    outputs:
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - name: Check out release-tools
+        uses: actions/checkout@v7
+        with:
+          repository: Alboria-Studio/release-tools
+          ref: ${{ inputs.tools_ref }}
+          path: .release-tools
+          persist-credentials: false
+
+      - name: Check the tools
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          for tool in node npx curl shasum; do
+            command -v "${tool}" >/dev/null || { echo "${tool} is not on this runner's PATH." >&2; exit 1; }
+          done
+          if [[ "${DRY_RUN}" != true ]]; then
+            command -v aws >/dev/null || { echo "The AWS CLI is not on this runner's PATH." >&2; exit 1; }
+          fi
+
+      # The signal reaches the script through the environment, never through the shell's text.
+      - name: Check the signal and its installer
+        id: check
+        env:
+          SIGNAL: ${{ inputs.signal }}
+          HANDOVER_ORIGIN: ${{ inputs.downloads_url }}
+        run: |
+          set -euo pipefail
+          rm -rf handover-out
+          printf '%s\n' "${SIGNAL}" > handover-input.json
+          .release-tools/scripts/publish-handover.sh check handover-input.json handover-out 2>&1 | tee handover-check.log
+          sha256="$(sed -n 's/.*, sha256 \([0-9a-f]\{64\}\)$/\1/p' handover-check.log)"
+          echo "sha256=${sha256}" >> "${GITHUB_OUTPUT}"
+
+      # In the summary also when the check refused the installer, so a mismatch shows what was found.
+      - name: Summary
+        if: ${{ always() && steps.check.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          sha256="$(sed -n 's/.*, sha256 \([0-9a-f]\{64\}\)$/\1/p' handover-check.log 2>/dev/null || true)"
+          {
+            echo "### Hand-over signal"
+            echo
+            if [[ -n "${sha256}" ]]; then
+              echo "Installer SHA-256 computed by this run: \`${sha256}\`"
+            elif [[ -f handover-out/handover.json ]]; then
+              echo "The signal has no installer to check (the hand-over is closed)."
+            fi
+            echo
+            echo '```'
+            cat handover-check.log 2>/dev/null || true
+            echo '```'
+            if [[ -f handover-out/handover.json ]]; then
+              echo
+              echo '```json'
+              cat handover-out/handover.json
+              echo '```'
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Sign the signal
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_CLI_VERSION: ${{ inputs.tauri_cli_version }}
+        run: |
+          set -euo pipefail
+          npx --yes "@tauri-apps/cli@${TAURI_CLI_VERSION}" signer sign handover-out/handover.json >/dev/null
+          test -s handover-out/handover.json.sig
+
+      - name: Keep the signed files
+        uses: actions/upload-artifact@v7
+        with:
+          name: handover-signal
+          path: |
+            handover-out/handover.json
+            handover-out/handover.json.sig
+          if-no-files-found: error
+
+      - name: Upload
+        if: ${{ !inputs.dry_run }}
+        env:
+          MANIFEST_PREFIX: ${{ inputs.manifest_prefix }}
+          DOWNLOADS_URL: ${{ inputs.downloads_url }}
+          R2_BUCKET: ${{ inputs.r2_bucket }}
+          R2_ENDPOINT: ${{ inputs.r2_endpoint }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          source .release-tools/scripts/lib.sh
+          require_env AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+          .release-tools/scripts/publish-handover.sh upload handover-out --manifest-prefix "${MANIFEST_PREFIX}"
+          echo "Published ${DOWNLOADS_URL}/${MANIFEST_PREFIX}/handover.json" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "Dry run: nothing was uploaded; the signed files are the artifact handover-signal." >> "${GITHUB_STEP_SUMMARY}"
