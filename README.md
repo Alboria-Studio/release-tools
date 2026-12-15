@@ -258,6 +258,34 @@ archive's `.sig`, and `latest-<updater platform>.json`:
 { "darwin-aarch64": { "signature": "<the .sig's contents>", "url": "<downloads_url>/<files_prefix><version>/<archive>" } }
 ```
 
+### publish-handover.yml: publish a launcher's hand-over signal
+
+The signal a macOS launcher reads to offer the move to the Alboria app (alboria-notes,
+`alboria-app/azura-handover.md`, section 2): `<manifest_prefix>/handover.json` with its signature
+`handover.json.sig` beside it. The caller gives the JSON whole (`signal`). The run checks it against
+the contract (`format` 1; an open `app` names a 10-character `team_id` and an `installer`; no
+`sera` object and no unknown field) and, when it opens the hand-over, downloads the installer and
+checks its size and SHA-256. The installer's address and every redirect on the way must stay on
+`downloads_url`. The SHA-256 the run computed goes in the run's summary, also when it does not
+match. The checked file is then signed with the updater's key (`tauri signer sign`, at the
+caller's `tauri_cli_version`) and kept as the run's artifact `handover-signal`. Without `dry_run`,
+the signature goes up first, then the signal. `{"format":1}` closes the hand-over.
+
+`dry_run` is on by default. The job runs only on the self-hosted runner labelled `azura-mac` (the
+studio's Mac, registered for that one job by Azura-Launcher's `scripts/mac-runner.sh <run URL>`,
+run as soon as the run starts), never on a hosted machine.
+
+| Input | Default | What |
+| --- | --- | --- |
+| `signal` | (required) | The signal's JSON, whole |
+| `dry_run` | `true` | Check and sign only; upload nothing |
+| `manifest_prefix` | (required) | The product's manifest folder (Azura: `launcher-updates`) |
+| `tauri_cli_version` | (required) | The `@tauri-apps/cli` whose signer signs |
+| `downloads_url`, `r2_bucket`, `r2_endpoint`, `tools_ref` | as above | |
+
+Secrets: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (the updater's key);
+`R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` for the upload. Output: `sha256`.
+
 ## Example: Azura
 
 The kit for a release, then its pin (what Azura's Pin kit does by hand on `release-<version>`):
@@ -356,6 +384,7 @@ header says its usage and environment.
 | `scripts/kit-version-file.sh` | Check every published archive of a kit and write its version file |
 | `scripts/pin-kit.sh` | Check a published kit against its hashes and write it into a kit.toml |
 | `scripts/publish-launcher.sh` | `status` of a launcher version on its channel, and `publish` a built launcher to it |
+| `scripts/publish-handover.sh` | `check` a hand-over signal and its installer, and `upload` it with its signature |
 
 ## Tests
 
