@@ -109,7 +109,7 @@ jobs:
       ARCHIVE_PREFIX: ${{ inputs.archive_prefix }}
     steps:
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}
@@ -138,7 +138,7 @@ jobs:
           echo "branch=${BRANCH:-release-${release}}" >> "${GITHUB_OUTPUT}"
 
       - name: Check out the launcher branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.version.outputs.branch }}
           token: ${{ secrets.PUSH_TOKEN }}

@@ -124,7 +124,7 @@ jobs:
       manifest_url: ${{ steps.publish.outputs.manifest_url }}
     steps:
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}
@@ -133,7 +133,7 @@ jobs:
 
       # For the CHANGELOG: the commit the run is for, which the launchers were built from.
       - name: Check out the launcher
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: launcher
           persist-credentials: false
@@ -160,14 +160,14 @@ jobs:
       # The kit record, in a folder of this job's own.
       - name: Get the kit record
         if: inputs.kit_toml_artifact != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.kit_toml_artifact }}
           path: .kit-record
 
       # The platforms' files land in dist/<version>/, as one machine would leave them.
       - name: Get the launchers
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ inputs.artifact_pattern }}
           path: dist
