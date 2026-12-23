@@ -58,18 +58,23 @@ folder as the prefixes, such as `ghost/kits`, `ghost/launcher-updates` and `ghos
 
 ## Calling a workflow
 
-Every workflow is a reusable workflow (`workflow_call`). Call it at a fixed ref of this
-repository, and pass the same ref as `tools_ref`, so the scripts the workflow runs are the ones of
-that same ref. Callers use a release tag (`v1`, `v2`...), never `main`: a change here then reaches a
-product only when its launcher repository moves to the new tag, never in the middle of a release.
-A tag moves only for fixes that keep every input and output; anything else gets the next tag.
+Every workflow is a reusable workflow (`workflow_call`). Call it at the full commit of one of this
+repository's releases (`v1.2.0`...), with the release in a comment, and pass the same commit as
+`tools_ref`, so the scripts the workflow runs are the ones of that same commit. Never call it at a
+tag or a branch: they can move, and the workflows get the caller's secrets. A change here then
+reaches a product only when its launcher repository moves to the new commit, never in the middle of
+a release. `gh api repos/Alboria-Studio/release-tools/commits/v1.2.0 -q .sha` prints a release's
+commit. A release that changes or removes an input or an output raises the major version.
+
+`scripts/check-action-pins.sh` checks all this in a launcher repository (its own actions too): copy
+it there and run it in its tests.
 
 ```yaml
 jobs:
   kit:
-    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@<commit> # v1.2.0
     with:
-      tools_ref: v1
+      tools_ref: <commit>
       # ...
 ```
 
@@ -293,13 +298,13 @@ The kit for a release, then its pin (what Azura's Pin kit does by hand on `relea
 ```yaml
 jobs:
   publish:
-    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@<commit> # v1.2.0
     with:
-      tools_ref: v1
+      tools_ref: <commit>
       runtime_repository: Alboria-Studio/Azura
       launcher_version: ${{ needs.request.outputs.version }}
       archive_prefix: azura-kit
-      linux_toolchain_image: ghcr.io/alboria-studio/azura-toolchain:jammy-2
+      linux_toolchain_image: ghcr.io/alboria-studio/azura-toolchain@sha256:<digest> # jammy-2
       sdk_version: 0.10.0
       mac_runner: ${{ vars.MAC_RUNNER || 'macos-latest' }}
       r2_bucket: azura-updates
@@ -311,9 +316,9 @@ jobs:
 
   pin:
     needs: publish
-    uses: Alboria-Studio/release-tools/.github/workflows/pin-kit.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/pin-kit.yml@<commit> # v1.2.0
     with:
-      tools_ref: v1
+      tools_ref: <commit>
       kit_version: ${{ needs.publish.outputs.kit_version }}
       archive_prefix: azura-kit
     secrets:
@@ -327,9 +332,9 @@ release branch has not moved) to pin into the test build's kit.toml:
 ```yaml
 jobs:
   version:
-    uses: Alboria-Studio/release-tools/.github/workflows/next-test-version.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/next-test-version.yml@<commit> # v1.2.0
     with:
-      tools_ref: v1
+      tools_ref: <commit>
       launcher_version: 0.7.5
       manifest_prefix: launcher-updates
       r2_bucket: azura-updates
@@ -339,7 +344,7 @@ jobs:
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
   kit:
-    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/publish-kit.yml@<commit> # v1.2.0
     with:
       kind: test
       ref: release-0.7.5
@@ -354,9 +359,9 @@ then published with:
   publish:
     needs: [version, launcher]
     if: ${{ !cancelled() && needs.version.outputs.publish == 'true' }}
-    uses: Alboria-Studio/release-tools/.github/workflows/publish-launcher.yml@v1
+    uses: Alboria-Studio/release-tools/.github/workflows/publish-launcher.yml@<commit> # v1.2.0
     with:
-      tools_ref: v1
+      tools_ref: <commit>
       version: ${{ needs.version.outputs.version }}
       manifest_prefix: launcher-updates
       # Release channel only: the copy launchers older than 0.6.9 read.
@@ -384,6 +389,7 @@ header says its usage and environment.
 | `scripts/kit-version-file.sh` | Check every published archive of a kit and write its version file |
 | `scripts/pin-kit.sh` | Check a published kit against its hashes and write it into a kit.toml |
 | `scripts/publish-launcher.sh` | `status` of a launcher version on its channel, and `publish` a built launcher to it |
+| `scripts/check-action-pins.sh` | Check that every action and image a repository's workflows use is pinned to a commit or digest |
 | `scripts/publish-handover.sh` | `check` a hand-over signal and its installer, and `upload` it with its signature |
 
 ## Tests
@@ -398,6 +404,29 @@ The tests need bash (3.2 or later), curl, python3, node and tar, and nothing els
 host is a local HTTP server, and the AWS CLI (uploads and folder listings) and gh are stand-ins (`tests/helpers.sh`). The Tests
 workflow runs them on Linux and macOS for every pull request and push to main, with shellcheck
 and actionlint.
+
+### Updating the pinned actions
+
+Every action and image the workflows use is pinned to a full commit (or digest), with its version
+in a comment: a tag can be moved to other code, a commit cannot. `tests/run.sh` fails on one that is
+not (`scripts/check-action-pins.sh`). To move one to a newer release:
+
+```bash
+gh api repos/actions/checkout/releases/latest -q .tag_name              # the newest release
+gh api repos/actions/checkout/commits/v7.0.1 -q .sha                    # its commit
+gh api repos/actions/checkout/compare/main...<commit> -q .status        # identical or behind
+scripts/check-action-pins.sh
+```
+
+Read what changed first (the repository's releases and the comparison between the two commits); a
+release only a few days old can wait, since a stolen one is usually found in that time. The third
+command compares with the action's default branch: `identical` or `behind` means the commit is part
+of it, while anything else may be a commit of somebody's fork, which GitHub also serves under the
+original's name.
+
+actionlint is an image, pinned by the digest that `docker buildx imagetools inspect
+rhysd/actionlint:<version>` prints. The callers get the new pins when they move to the commit of
+this repository's next release.
 
 ## License
 

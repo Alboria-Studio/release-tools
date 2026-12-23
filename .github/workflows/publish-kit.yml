@@ -181,7 +181,7 @@ jobs:
       reused: ${{ steps.check.outputs.reused }}
     steps:
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}
@@ -303,7 +303,7 @@ jobs:
           clang++ --version
 
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}
@@ -311,7 +311,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out the runtime
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.runtime_repository }}
           ref: ${{ needs.check.outputs.commit }}
@@ -324,7 +324,7 @@ jobs:
       # macOS carries its ._ metadata files, which git on Linux reads as broken pack indexes.
       - name: Restore the SDK source
         id: sdk-source
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/sdk/rexglue-${{ inputs.sdk_version }}-src
           key: rexglue-src-${{ inputs.sdk_version }}-${{ runner.os }}-v2
@@ -337,7 +337,7 @@ jobs:
 
       - name: Cache the SDK source
         if: steps.sdk-source.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/sdk/rexglue-${{ inputs.sdk_version }}-src
           key: rexglue-src-${{ inputs.sdk_version }}-${{ runner.os }}-v2
@@ -431,7 +431,7 @@ jobs:
       REVISION: ${{ needs.check.outputs.revision }}
     steps:
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}

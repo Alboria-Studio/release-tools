@@ -72,7 +72,7 @@ jobs:
       number: ${{ steps.next.outputs.number }}
     steps:
       - name: Check out release-tools
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Alboria-Studio/release-tools
           ref: ${{ inputs.tools_ref }}
