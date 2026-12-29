@@ -31,6 +31,10 @@
 #                         repository (to clone it and tag the kit's commit)
 #   R2_ACCESS_KEY_ID      an R2 API token with Object Read & Write on the bucket only, its two
 #   R2_SECRET_ACCESS_KEY  halves
+# With `publish: false` the kits are built, checked and packed on each platform and then dropped: nothing
+# is uploaded, no version file is written and no tag is made. It shows early whether a runtime builds on
+# the systems its authors do not have.
+#
 # The Linux job runs in the runtime's toolchain image (linux_toolchain_image), which must be public:
 # it holds only public tools.
 
@@ -66,6 +70,11 @@ on:
         description: The archives' name before -<platform>.tar.gz (such as azura-kit)
         required: true
         type: string
+      publish:
+        description: false builds and checks the kits and publishes nothing (kind test)
+        required: false
+        type: boolean
+        default: true
       platforms:
         description: The platforms to build, as a JSON array
         required: false
@@ -408,6 +417,7 @@ jobs:
       # A kit is never replaced, and one built from a modified checkout, from another revision or
       # for another version is never published.
       - name: Publish the kit
+        if: inputs.publish
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -423,7 +433,7 @@ jobs:
   summary:
     name: Summary
     needs: [check, kit]
-    if: needs.check.outputs.reused != 'true'
+    if: inputs.publish && needs.check.outputs.reused != 'true'
     runs-on: ubuntu-latest
     env:
       KIT_VERSION: ${{ needs.check.outputs.kit_version }}

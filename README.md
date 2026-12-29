@@ -118,6 +118,7 @@ fails either way: it is finished or fixed by hand.
 | `kind` | `release` | `release` or `test` |
 | `kit_version` | empty | An exact kit version to publish instead of the first free one |
 | `archive_prefix` | (required) | Archives are `<archive_prefix>-<platform>.tar.gz` (Azura: `azura-kit`) |
+| `publish` | `true` | `false` builds, checks and packs the kits and drops them: no upload, no version file and no tag |
 | `platforms` | `["mac-arm64", "linux-amd64", "win-amd64"]` | JSON array of the platforms to build |
 | `kit_build_command` | `scripts/build-kit.sh` | The kit build, run in bash from the runtime's root |
 | `kit_output_dir` | `runtime/out/kit` | Where the build leaves `<platform>/kit`, from the runtime's root |
