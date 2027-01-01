@@ -403,7 +403,7 @@ actionlint
 
 The tests need bash (3.2 or later), curl, python3, node and tar, and nothing else: the download
 host is a local HTTP server, and the AWS CLI (uploads and folder listings) and gh are stand-ins (`tests/helpers.sh`). The Tests
-workflow runs them on Linux and macOS for every pull request and push to main, with shellcheck
+workflow runs them on Linux and macOS on every push to main, with shellcheck
 and actionlint.
 
 ### Updating the pinned actions
