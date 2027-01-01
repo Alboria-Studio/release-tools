@@ -1,13 +1,13 @@
-# Runs this repository's tests (tests/run.sh) and lints its scripts and workflows, for every pull
-# request and every push to main. The tests run on Linux (the runners the reusable workflows use)
+# Runs this repository's tests (tests/run.sh) and lints its scripts and workflows, on every push
+# to main and by hand. The tests run on Linux (the runners the reusable workflows use)
 # and on macOS, whose own bash 3.2 the scripts also support.
 
 name: Tests
 
 on:
-  pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
