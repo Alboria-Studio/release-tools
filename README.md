@@ -107,6 +107,18 @@ When the commit already has a published kit:
   (a test build's, say), that kit is promoted with pin-kit.yml instead, which is the same kit under
   the version it was published with.
 
+With `keep_symbols: true`, each platform's `<kit_output_dir>/<platform>/symbols`, what the
+studio needs to read the crash reports of that kit's players, is kept in the runtime repository,
+which must be private: as `<archive_prefix>-symbols-<revision>-<platform>.tar.gz` in the draft release
+`<tag_prefix>symbols-<kit version>` (`kit-symbols-0.7.5`, `kit-symbols-0.7.5-test.2`). It goes up
+before the platform's kit, and the job fails when it cannot be kept, so no kit is published without
+it. A draft is seen only by who can write to the repository, makes no tag and is never the latest
+release; leave it as a draft. The symbols never become a run's artifact nor reach the download host.
+Nothing deletes the drafts: that is done by hand, when nobody plays the kit any more. With
+`publish: false` no symbols are kept. A reused kit keeps the draft it was published with, and has
+none if it was published without `keep_symbols`. Without `keep_symbols`, a kit whose build left a
+`symbols` folder is not published, as its symbols would be lost.
+
 A kit published in part (some platforms' archives, or the archives without their version file)
 fails either way: it is finished or fixed by hand.
 
@@ -123,6 +135,7 @@ fails either way: it is finished or fixed by hand.
 | `kit_build_command` | `scripts/build-kit.sh` | The kit build, run in bash from the runtime's root |
 | `kit_output_dir` | `runtime/out/kit` | Where the build leaves `<platform>/kit`, from the runtime's root |
 | `kit_extra_files` | `LICENSE THIRD_PARTY_NOTICES.md` | Files of the runtime's root copied into each kit |
+| `keep_symbols` | `false` | `true` keeps each kit's symbols in a draft release of the runtime repository (its kit build must leave them) |
 | `linux_toolchain_image` | empty | The public image the `linux-amd64` kit builds in (required with that platform) |
 | `sdk_repository` | `rexglue/rexglue-sdk` | The SDK's source (tag `v<sdk_version>`) and prebuilt releases |
 | `sdk_version` | (required) | The SDK version, such as `0.10.0` |
@@ -136,7 +149,7 @@ fails either way: it is finished or fixed by hand.
 
 | Secret | What |
 | --- | --- |
-| `RUNTIME_TOKEN` | Fine-grained token, Contents: read and write on the runtime repository (clone, tag) |
+| `RUNTIME_TOKEN` | Fine-grained token, Contents: read and write on the runtime repository (clone, tag, symbols) |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 API token with Object Read & Write on the bucket only |
 
 | Output | What |
@@ -387,6 +400,7 @@ header says its usage and environment.
 | `scripts/kit-version.sh` | `pick` the next kit version, find the `latest` published one, the kit `published` for a revision, name a kit version's `release` |
 | `scripts/next-test-version.sh` | The next test build's version from the channel's manifest and the bucket's folders |
 | `scripts/upload-kit.sh` | Upload one kit archive, never over a published one |
+| `scripts/kit-symbols.sh` | Keep a kit's symbols in a draft release of the private runtime repository |
 | `scripts/kit-version-file.sh` | Check every published archive of a kit and write its version file |
 | `scripts/pin-kit.sh` | Check a published kit against its hashes and write it into a kit.toml |
 | `scripts/publish-launcher.sh` | `status` of a launcher version on its channel, and `publish` a built launcher to it |
@@ -404,7 +418,7 @@ actionlint
 The tests need bash (3.2 or later), curl, python3, node and tar, and nothing else: the download
 host is a local HTTP server, and the AWS CLI (uploads and folder listings) and gh are stand-ins (`tests/helpers.sh`). The Tests
 workflow runs them on Linux and macOS on every push to main, with shellcheck
-and actionlint.
+and actionlint, and those of `scripts/kit-symbols.sh` on Windows too.
 
 ### Updating the pinned actions
 

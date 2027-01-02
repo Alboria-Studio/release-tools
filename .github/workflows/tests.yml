@@ -1,6 +1,7 @@
 # Runs this repository's tests (tests/run.sh) and lints its scripts and workflows, on every push
 # to main and by hand. The tests run on Linux (the runners the reusable workflows use)
-# and on macOS, whose own bash 3.2 the scripts also support.
+# and on macOS, whose own bash 3.2 the scripts also support; those of kit-symbols.sh also on Windows,
+# where publish-kit.yml runs it in Git Bash.
 
 name: Tests
 
@@ -30,6 +31,23 @@ jobs:
 
       - name: Run the tests
         run: tests/run.sh
+
+  test-windows:
+    name: Tests (windows-2022)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The scripts run with the line endings they are kept with (Git for Windows makes them CRLF).
+      - name: Keep the line endings
+        run: git config --global core.autocrlf false
+
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run the tests
+        run: tests/run.sh tests/test-kit-symbols.sh
 
   lint:
     name: Lint
