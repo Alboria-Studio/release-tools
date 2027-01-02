@@ -26,9 +26,16 @@
 # runtime's source is: the callers' logs are public, so the build writes its output to a file that
 # is never uploaded, and only its error lines are printed when it fails.
 #
+# With `keep_symbols: true`, what the kit build leaves beside each kit to read its players' crash
+# reports (<kit_output_dir>/<platform>/symbols) goes to a draft release of the private runtime
+# repository, <tag_prefix>symbols-<kit version>, before that kit is published (scripts/kit-symbols.sh
+# says how it is kept). A kit whose symbols cannot be kept is not published, nor is one whose build
+# left symbols without `keep_symbols`. They never become an artifact of the run nor reach the
+# download host, and the logs say only their size.
+#
 # Secrets (passed by the caller):
 #   RUNTIME_TOKEN         a fine-grained token with Contents: read and write on the runtime
-#                         repository (to clone it and tag the kit's commit)
+#                         repository (to clone it, tag the kit's commit and keep its symbols)
 #   R2_ACCESS_KEY_ID      an R2 API token with Object Read & Write on the bucket only, its two
 #   R2_SECRET_ACCESS_KEY  halves
 # With `publish: false` the kits are built, checked and packed on each platform and then dropped: nothing
@@ -95,6 +102,11 @@ on:
         required: false
         type: string
         default: LICENSE THIRD_PARTY_NOTICES.md
+      keep_symbols:
+        description: true keeps each kit's symbols in a draft release of the runtime repository, which must be private (its kit build must leave them)
+        required: false
+        type: boolean
+        default: false
       linux_toolchain_image:
         description: The public container image the linux-amd64 kit is built in
         required: false
@@ -188,6 +200,7 @@ jobs:
       commit: ${{ steps.check.outputs.commit }}
       revision: ${{ steps.check.outputs.revision }}
       reused: ${{ steps.check.outputs.reused }}
+      symbols_draft: ${{ steps.symbols.outputs.draft }}
     steps:
       - name: Check out release-tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,6 +274,24 @@ jobs:
             echo "reused=${reused}"
           } >> "${GITHUB_OUTPUT}"
           echo "Kit ${kit_version} will be built from ${RUNTIME_REPOSITORY}@${revision} (${REF})." | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      # One draft for every platform's symbols, made before the platforms build at the same time. A
+      # runtime repository that is not private keeps none.
+      - name: Make the draft for the kit's symbols
+        id: symbols
+        if: inputs.publish && inputs.keep_symbols && steps.check.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+          KIT_VERSION: ${{ steps.check.outputs.kit_version }}
+          COMMIT: ${{ steps.check.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh api "repos/${RUNTIME_REPOSITORY}" -q .private)" != true ]]; then
+            echo "${RUNTIME_REPOSITORY} is not private: no kit's symbols go there." >&2
+            exit 1
+          fi
+          draft="$(.release-tools/scripts/kit-symbols.sh draft "${KIT_VERSION}" "${COMMIT}")"
+          echo "draft=${draft}" >> "${GITHUB_OUTPUT}"
 
   # Builds, checks and uploads one platform's kit (the runtime's kit build), with no artifact.
   kit:
@@ -412,6 +443,30 @@ jobs:
             cp "${file}" "${KIT_OUTPUT_DIR}/${PLATFORM}/kit/"
           done
           tar -czf "${ARCHIVE_PREFIX}-${PLATFORM}.tar.gz" -C "${KIT_OUTPUT_DIR}/${PLATFORM}" kit
+
+      # Nobody could read the crash reports of such a kit's players.
+      - name: Refuse a kit whose symbols would be lost
+        if: inputs.publish && !inputs.keep_symbols
+        env:
+          KIT_OUTPUT_DIR: ${{ inputs.kit_output_dir }}
+        run: |
+          if [[ -e "${KIT_OUTPUT_DIR}/${PLATFORM}/symbols" ]]; then
+            echo "The kit build left symbols for ${PLATFORM} and keep_symbols is false: the kit is not published, as they would be lost. Call this workflow with keep_symbols: true." >&2
+            exit 1
+          fi
+
+      # Before the kit, so no kit is published without them.
+      - name: Keep the kit's symbols in private
+        if: inputs.publish && inputs.keep_symbols
+        env:
+          GH_TOKEN: ${{ secrets.RUNTIME_TOKEN }}
+          KIT_OUTPUT_DIR: ${{ inputs.kit_output_dir }}
+          DRAFT: ${{ needs.check.outputs.symbols_draft }}
+          REVISION: ${{ needs.check.outputs.revision }}
+          KIT_VERSION: ${{ needs.check.outputs.kit_version }}
+        run: |
+          bash ../.release-tools/scripts/kit-symbols.sh upload "${DRAFT}" \
+            "${KIT_OUTPUT_DIR}/${PLATFORM}/symbols" "${PLATFORM}" "${REVISION}" "${KIT_VERSION}"
 
       # Uploads the kit to <downloads_url>/<kits_prefix>/<revision>/<archive_prefix>-<platform>.tar.gz.
       # A kit is never replaced, and one built from a modified checkout, from another revision or
